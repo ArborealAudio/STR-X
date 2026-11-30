@@ -17,10 +17,13 @@ int main(int argc, char *argv[]) {
         .features = DefaultPluginFeatures,
     };
 
+    String binary_resources[] = { STR_LIT("Resources/cab_IR.wav") };
+
     PluginBuild pb = {
         .src_file = "Source/plugin.c",
         .config_file = "config.txt",
         .arbor_src_path = "arbor/src",
+        .resource_paths = string_array_from_array(binary_resources, array_len(binary_resources)),
         .format = BuildFormat_VST3 | BuildFormat_CLAP,
         .config = config,
         .debug = TRUE,

@@ -2,7 +2,7 @@
 #include "str_x.c"
 #include "str_z.c"
 
-#define IR_PATH "/Users/alex/dev/STR-X2/Resources/cab_IR.wav"
+#include <binary_resources.h>
 
 typedef struct {
     STR_X str_x[2];
@@ -17,7 +17,8 @@ void init(Plugin *plugin) {
     str_x_init(&data->str_x[1], plugin, 1);
     str_z_init(&data->str_z[0], plugin, 0);
     str_z_init(&data->str_z[1], plugin, 1);
-    convolution_init(&data->convo, plugin->main_arena, parse_wav_from_path(STR_LIT(IR_PATH), plugin->main_arena).data);
+    convolution_init(&data->convo, plugin->main_arena,
+        parse_wav_from_data(plugin->main_arena, cab_IR, sizeof(cab_IR)).data);
 }
 
 void deinit(Plugin *plugin) {}
@@ -73,6 +74,8 @@ void gui_init(Plugin *plugin) {
 void gui_render(PluginGui *gui) {
     UiCtx *ui = gui->ui;
 
+    ui_background_color(ui, (av_Colorf){.r = 0.1f, .g = 0.3f, .b = 0.3f, .a = 1});
+    ui_highlight_color(ui, color_gray());
     ui_column_begin(ui);
 
     ui_row_begin(ui);
@@ -83,6 +86,9 @@ void gui_render(PluginGui *gui) {
     arbor_quick_ui(gui);
 
     ui_column_end(ui);
+
+    ui_highlight_color_pop(ui);
+    ui_background_color_pop(ui);
 }
 
 PluginInterface plugin_create(Arena *arena) {
