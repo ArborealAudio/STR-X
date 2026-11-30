@@ -24,7 +24,9 @@ int main(int argc, char *argv[]) {
         .format = BuildFormat_VST3 | BuildFormat_CLAP,
         .config = config,
         .debug = TRUE,
+        // .optimize_mode = Optimize_Fast,
         .install = TRUE,
+        // .osx_fat_binary = TRUE,
     };
 
     build_plugin(&pb);

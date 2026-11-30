@@ -1,3 +1,13 @@
+AmpType {
+    type Choice
+    choices [
+        STR_X
+        STR_Y
+        STR_Z
+    ]
+    default STR_X
+}
+
 GainChannel {
     type Choice
     choices [
@@ -8,13 +18,10 @@ GainChannel {
 }
 
 AmpMode {
-    type Choice
-    choices [
-        I
-        II
-        III
-    ]
-    default II
+    type Int
+    min 0
+    max 10
+    default 1
 }
 
 PreampGain {
@@ -62,4 +69,9 @@ MasterGain {
     min 0
     max 10
     default 5
+}
+
+Cab {
+    type Bool
+    default true
 }

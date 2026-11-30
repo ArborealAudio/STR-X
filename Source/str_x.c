@@ -1,6 +1,7 @@
 #include "../arbor/src/arbor.h"
 
 static const f32 lr_cutoffs[] = { 100, 250, 400, };
+typedef int AmpMode;
 
 // Processing state for STR_X mode. Mono-only
 typedef struct {
@@ -9,7 +10,7 @@ typedef struct {
     u32 ch_idx;
     // preamp filters
     IIR_Filter preamp_hpf;
-    IIR_Filter preamp_dc;
+    DCBlock_Filter preamp_dc;
     IIR_Filter preamp_lowshelf;
 
     LR_Filter lr;
@@ -25,19 +26,18 @@ typedef struct {
     IIR_Filter ts_bright;
 
     // poweramp filters
-    IIR_Filter poweramp_dc[2];
+    DCBlock_Filter poweramp_dc[2];
 
 } STR_X;
 
 static void str_x_tonestack_update(STR_X *amp, const ParameterData *params);
 
-// Initialize filter state
 static void str_x_init(STR_X *amp, Plugin *plugin, u32 ch_idx) {
     *amp = (STR_X){
         .plugin = plugin,
         .ch_idx = ch_idx,
         .preamp_hpf = (IIR_Filter){.type = IIR_Filter_Highpass, .cutoff = 65, .reso = SQRT1_2},
-        .preamp_dc = (IIR_Filter){.type = IIR_Filter_FirstOrderHighpass, .cutoff = 10},
+        .preamp_dc = dc_block_create(0.995),
         .preamp_lowshelf = (IIR_Filter){
             .type = IIR_Filter_FirstOrderLowshelf,
             .cutoff = 185, .reso = 1.8, .gain = 0.5,
@@ -46,17 +46,20 @@ static void str_x_init(STR_X *amp, Plugin *plugin, u32 ch_idx) {
         .ts_hpf = (IIR_Filter){.type = IIR_Filter_FirstOrderHighpass, .cutoff = 750},
         .ts_lpf = (IIR_Filter){.type = IIR_Filter_FirstOrderLowpass, .cutoff = 10e3f},
         .ts_bpf = (IIR_Filter){.type = IIR_Filter_Bandpass, .cutoff = 80, .reso = SQRT1_2},
+        // TODO Make this 2nd-order
         .ts_bass = (IIR_Filter){.type = IIR_Filter_FirstOrderLowshelf, .cutoff = 150, .reso = 0.606f, .gain = 1},
         .ts_mid = (IIR_Filter){.type = IIR_Filter_Peak, .cutoff = 600, .reso = 0.5f, .gain = 1},
+        // TODO Make this 2nd-order
         .ts_treb = (IIR_Filter){.type = IIR_Filter_FirstOrderHighshelf, .cutoff = 1500, .reso = 0.3f, .gain = 1},
         .ts_presence = (IIR_Filter){.type = IIR_Filter_Peak, .cutoff = 4000, .reso = 0.6f, .gain = 1},
         .ts_bright = (IIR_Filter){
+            // TODO Make this 2nd-order
             .type = IIR_Filter_FirstOrderHighshelf,
             .cutoff = 2500, .reso = SQRT1_2, .gain = db2lin(12)
         },
         .poweramp_dc = {
-            [0] = (IIR_Filter){.type = IIR_Filter_FirstOrderHighpass, .cutoff = 10, .reso = SQRT1_2},
-            [1] = (IIR_Filter){.type = IIR_Filter_FirstOrderHighpass, .cutoff = 10, .reso = SQRT1_2},
+            [0] = dc_block_create(0.995),
+            [1] = dc_block_create(0.995),
         },
     };
 
@@ -66,10 +69,8 @@ static void str_x_init(STR_X *amp, Plugin *plugin, u32 ch_idx) {
 
 static void str_x_prepare(STR_X *amp, f64 sample_rate) {
     filter_set_sample_rate(&amp->preamp_hpf, sample_rate);
-    filter_set_sample_rate(&amp->preamp_dc, sample_rate);
     filter_set_sample_rate(&amp->preamp_lowshelf, sample_rate);
-    // lr_filter_set_sample_rate(&amp->lr, sample_rate);
-    lr_filter_init(&amp->lr, lr_cutoffs[(uint)get_parameter_default(amp->plugin, Param_AmpMode)], sample_rate);
+    lr_filter_init(&amp->lr, lr_cutoffs[(int)get_parameter(amp->plugin, Param_AmpMode)], sample_rate);
     filter_set_sample_rate(&amp->ts_hpf, sample_rate);
     filter_set_sample_rate(&amp->ts_lpf, sample_rate);
     filter_set_sample_rate(&amp->ts_bpf, sample_rate);
@@ -78,8 +79,7 @@ static void str_x_prepare(STR_X *amp, f64 sample_rate) {
     filter_set_sample_rate(&amp->ts_treb, sample_rate);
     filter_set_sample_rate(&amp->ts_presence, sample_rate);
     filter_set_sample_rate(&amp->ts_bright, sample_rate);
-    filter_set_sample_rate(&amp->poweramp_dc[0], sample_rate);
-    filter_set_sample_rate(&amp->poweramp_dc[1], sample_rate);
+    // TODO DC blockers need to be updated if we change sample rate
 }
 
 static void str_x_tonestack_update(STR_X *amp, const ParameterData *params) {
@@ -118,9 +118,9 @@ static f64 str_x_preamp_saturate_hi(f64 k, f64 x) {
     const f64 nk = k / 0.9;
 
     if (x > 0) {
-        return atan(k * x) / fmax(atan(k), 1.0);
+        return atan(k * x) / fmax(atan(k), 0);
     } else {
-        return 0.9 * atan(nk * x) / fmax(atan(nk), 1.0);
+        return 0.9 * atan(nk * x) / fmax(atan(nk), 0);
     }
 }
 
@@ -134,19 +134,19 @@ static f64 str_x_preamp_saturate_low(f64 x) {
 
 static void str_x_process_preamp_hi(STR_X *amp, const f64 *in, f64 *out, u32 num_frames) {
     for (u32 i = 0; i < num_frames; ++i) {
-        const f32 gain = get_parameter_smoothed(amp->plugin, preamp_gain, amp->ch_idx) * 2.667f;
+        const f32 gain = get_parameter_smoothed(amp->plugin, preamp_gain, amp->ch_idx) * 8.f;// * 2.667f;
         const f64 x = in[i];
         f64 y = x * gain;
         f64 yl, yh;
         lr_filter_process_sample(&amp->lr, y, &yl, &yh);
         yl = filter_process_sample(&amp->preamp_hpf, yl);
 
-        yl = str_x_preamp_saturate_hi(gain, yl);
-        yh = str_x_preamp_saturate_hi(gain, yh);
+        yl = str_x_preamp_saturate_hi(gain / 3.0, yl);
+        yh = str_x_preamp_saturate_hi(gain / 3.0, yh);
 
         y = yl + yh;
 
-        y = filter_process_sample(&amp->preamp_dc, y);
+        y = dc_block_process_sample(&amp->preamp_dc, y);
         y = filter_process_sample(&amp->preamp_lowshelf, y);
 
         out[i] = y;
@@ -166,7 +166,7 @@ static void str_x_process_preamp_low(STR_X *amp, const f64 *in, f64 *out, u32 nu
 
         y = yl + yh;
 
-        y = filter_process_sample(&amp->preamp_dc, y);
+        y = dc_block_process_sample(&amp->preamp_dc, y);
         y = filter_process_sample(&amp->preamp_lowshelf, y);
 
         out[i] = y;
@@ -188,8 +188,8 @@ static void str_x_process_poweramp_hi(STR_X *amp, const f64 *in, f64 *out, u32 n
         f64 y = in[i] * gain;
         f64 yp = str_x_poweramp_saturate(y, 1.7, 23.6, 1.01);
         f64 yn = str_x_poweramp_saturate(y, 1.7, 1.01, 23.6);
-        yp = filter_process_sample(&amp->poweramp_dc[0], yp);
-        yn = filter_process_sample(&amp->poweramp_dc[1], yn);
+        yp = dc_block_process_sample(&amp->poweramp_dc[0], yp);
+        yn = dc_block_process_sample(&amp->poweramp_dc[1], yn);
         yp = str_x_poweramp_saturate(yp, 4, 1.01, 1.01);
         yn = str_x_poweramp_saturate(yn, 4, 1.01, 1.01);
 
@@ -205,8 +205,8 @@ static void str_x_process_poweramp_low(STR_X *amp, const f64 *in, f64 *out, u32 
         f64 y = in[i] * gain;
         f64 yp = str_x_poweramp_saturate(y, 1.7, 23.6, 1.01);
         f64 yn = str_x_poweramp_saturate(y, 1.7, 1.01, 23.6);
-        yp = filter_process_sample(&amp->poweramp_dc[0], yp);
-        yn = filter_process_sample(&amp->poweramp_dc[1], yn);
+        yp = dc_block_process_sample(&amp->poweramp_dc[0], yp);
+        yn = dc_block_process_sample(&amp->poweramp_dc[1], yn);
         yp = str_x_poweramp_saturate(yp, 2, 2.01, 2.01);
         yn = str_x_poweramp_saturate(yn, 2, 2.01, 2.01);
 
@@ -225,7 +225,7 @@ static void str_x_process(STR_X *amp, ParameterData *params, const f64 *in, f64 
     bool32 bright = params->bright;
 
     // Preamp
-    if (gain_ch == High) {
+    if (gain_ch == GainChannel_High) {
         str_x_process_preamp_hi(amp, in, out, num_frames);
     } else {
         str_x_process_preamp_low(amp, in, out, num_frames);
@@ -247,7 +247,7 @@ static void str_x_process(STR_X *amp, ParameterData *params, const f64 *in, f64 
         filter_process(&amp->ts_bright, out, out, num_frames);
     }
     // // Poweramp
-    if (gain_ch == High) {
+    if (gain_ch == GainChannel_High) {
         str_x_process_poweramp_hi(amp, out, out, num_frames);
     } else {
         str_x_process_poweramp_low(amp, out, out, num_frames);
